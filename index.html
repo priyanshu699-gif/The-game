@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#1b2a5e">
+<title>Infinite Race 3D</title>
+<style>
+  *{-webkit-tap-highlight-color:transparent; -webkit-touch-callout:none; box-sizing:border-box;}
+  html,body{
+    margin:0;padding:0;overflow:hidden;background:#1b2a5e;
+    width:100%;height:100%;
+    touch-action:none;
+    overscroll-behavior:none;
+    -webkit-user-select:none;user-select:none;
+    font-family:'Segoe UI',Arial,sans-serif;
+    position:fixed;
+  }
+
+  /* Game wrapper - force-rotated to landscape via CSS if device is in portrait.
+     This works inside ANY webview wrapper (AppsGeyser, Cordova, plain browser)
+     even when there is no native orientation-lock setting available. */
+  #gameWrap{
+    position:fixed;
+    top:0;left:0;
+    width:100vw;height:100vh;
+  }
+
+  #ui{position:absolute;top:0;left:0;width:100%;pointer-events:none;z-index:10;}
+  #hud{display:flex;justify-content:space-between;padding:10px 16px;color:#fff;text-shadow:0 2px 6px rgba(0,0,0,0.6);}
+  #hud .box{background:rgba(0,0,0,0.45);border-radius:10px;padding:7px 13px;font-size:15px;font-weight:700;backdrop-filter:blur(4px);border:1px solid rgba(255,255,255,0.2);}
+  #speedBox{transition:background 0.2s, transform 0.2s;}
+  #speedBox.boost{background:rgba(255,90,0,0.55);transform:scale(1.06);}
+
+  #center-msg{position:absolute;top:0;left:0;width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;color:#fff;z-index:9999;background:linear-gradient(180deg,#1b2a5e 0%,#4a3f8c 50%,#a8487a 100%);padding:0 24px;}
+  #center-msg h1{font-size:32px;margin-bottom:6px;letter-spacing:1px;text-shadow:0 4px 20px rgba(255,90,0,0.6);background:linear-gradient(90deg,#ffd700,#ff5a00,#ff0066);-webkit-background-clip:text;background-clip:text;color:transparent;}
+  #center-msg p{font-size:13px;color:#e6e6ff;margin:3px 0;max-width:320px;line-height:1.5;}
+  #controlsInfo{margin-top:12px;background:rgba(0,0,0,0.3);border-radius:12px;padding:10px 16px;font-size:12px;}
+  #startBtn{margin-top:18px;padding:16px 42px;font-size:18px;font-weight:800;border:none;border-radius:40px;background:linear-gradient(90deg,#ff5a00,#ff0066);color:#fff;box-shadow:0 8px 24px rgba(255,0,102,0.55);touch-action:manipulation;z-index:10000;position:relative;}
+  #startBtn:active{transform:scale(0.95);}
+
+  #touchControls{position:absolute;bottom:0;left:0;width:100%;display:flex;justify-content:space-between;align-items:flex-end;padding:0 18px 18px 18px;z-index:15;pointer-events:none;}
+  .padSide{display:flex;gap:14px;pointer-events:none;}
+  .ctrlBtn{width:74px;height:74px;border-radius:50%;background:rgba(255,255,255,0.16);border:2px solid rgba(255,255,255,0.5);display:flex;align-items:center;justify-content:center;font-size:30px;color:#fff;pointer-events:all;touch-action:manipulation;}
+  .ctrlBtn:active{background:rgba(255,255,255,0.4);transform:scale(0.94);}
+  #boostBtn{width:84px;height:84px;background:rgba(255,90,0,0.35);border:2px solid rgba(255,160,0,0.75);font-size:14px;font-weight:800;pointer-events:all;}
+  #boostBtn:active{background:rgba(255,90,0,0.65);transform:scale(0.94);}
+  #brakeBtn{width:58px;height:58px;background:rgba(255,255,255,0.1);border:2px solid rgba(255,255,255,0.4);font-size:12px;font-weight:700;pointer-events:all;}
+  #brakeBtn:active{background:rgba(255,255,255,0.3);}
+
+  .hidden{display:none !important;}
+  canvas{display:block;touch-action:none;}
+  #speedLines{position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;z-index:5;opacity:0;}
+</style>
+</head>
+<body>
+
+<div id="gameWrap">
+  <div id="ui">
+    <div id="hud" class="hidden">
+      <div class="box">🏁 <span id="score">0</span></div>
+      <div class="box" id="timer">⏱ 20:00</div>
+      <div class="box" id="speedBox">💨 <span id="speedVal">0</span></div>
+    </div>
+  </div>
+
+  <canvas id="speedLines"></canvas>
+
+  <div id="center-msg">
+    <h1>INFINITE RACE 3D</h1>
+    <p>Endless highway. Dodge traffic. Speed climbs the longer you survive.</p>
+    <div id="controlsInfo">◀ ▶ — change lane &nbsp;|&nbsp; NOS — boost &nbsp;|&nbsp; BRK — brake</div>
+    <button id="startBtn">▶ START ENGINE</button>
+  </div>
+
+  <div id="touchControls" class="hidden">
+    <div class="padSide">
+      <div class="ctrlBtn" id="leftBtn">◀</div>
+      <div class="ctrlBtn" id="rightBtn">▶</div>
+    </div>
+    <div class="padSide">
+      <div class="ctrlBtn" id="brakeBtn">BRK</div>
+      <div class="ctrlBtn" id="boostBtn">NOS</div>
+    </div>
+  </div>
+</div>
+
+<script>
+  // Robust Three.js loader: tries multiple CDNs in order. If the first one fails
+  // (blocked network, CDN down, firewall, etc.) it automatically falls back to the next.
+  // This fixes the "tap Start and nothing happens" bug caused by THREE failing to load silently.
+  (function(){
+    var sources = [
+      'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js',
+      'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js',
+      'https://unpkg.com/three@0.128.0/build/three.min.js'
+    ];
+    var idx = 0;
+    function tryLoad(){
+      if(idx >= sources.length){
+        document.getElementById('center-msg').innerHTML =
+          '<h1>⚠️ No Internet</h1><p>Could not load the 3D engine. Please check your internet connection and reload the page.</p>';
+        return;
+      }
+      var s = document.createElement('script');
+      s.src = sources[idx];
+      s.onload = function(){
+        if(window.THREE){
+          startGameLoader();
+        } else {
+          idx++; tryLoad();
+        }
+      };
+      s.onerror = function(){ idx++; tryLoad(); };
+      document.head.appendChild(s);
+    }
+    window._tryLoadThree = tryLoad;
+    tryLoad();
+  })();
+</script>
+
+<script>
+'use strict';
+
+const isLowEnd = (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 4) || /Android/i.test(navigator.userAgent);
+const PIXEL_RATIO_CAP = isLowEnd ? 1.4 : 2;
+const SHADOWS_ON = !isLowEnd;
+
+let scene, camera, renderer;
+const SEG_LENGTH = 24;
+const SEG_COUNT = 18;
+const LOOP_LENGTH = SEG_LENGTH * SEG_COUNT;
+let roadSegments = [];
+let car, carLane = 1;
+let lanes = [-3.2, 0, 3.2];
+let obstacles = [];
+let speed = 0.5, maxSpeed = 3.0, baseSpeed = 0.5;
+let boosting = false, braking = false;
+let score = 0;
+let gameRunning = false;
+let gameStartTime = 0;
+const SESSION_LIMIT = 20 * 60 * 1000;
+let lastObstacleZ = -40;
+const baseFOV = 74;
+let slCanvas, slCtx;
+let wheelSpin = 0;
+
+function getWrapSize(){
+  const wrap = document.getElementById('gameWrap');
+  return { w: wrap.clientWidth || window.innerWidth, h: wrap.clientHeight || window.innerHeight };
+}
+
+function init(){
+  scene = new THREE.Scene();
+
+  const sz = getWrapSize();
+  camera = new THREE.PerspectiveCamera(baseFOV, sz.w/sz.h, 0.1, 1500);
+  camera.position.set(0, 4.3, 9);
+  camera.lookAt(0, 1, -20);
+
+  renderer = new THREE.WebGLRenderer({antialias:!isLowEnd, powerPreference:'high-performance'});
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, PIXEL_RATIO_CAP));
+  renderer.setSize(sz.w, sz.h);
+  renderer.shadowMap.enabled = SHADOWS_ON;
+  if(SHADOWS_ON) renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.outputEncoding = THREE.sRGBEncoding;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.1;
+  document.getElementById('gameWrap').appendChild(renderer.domElement);
+
+  buildSky();
+  scene.fog = new THREE.Fog(0xcfe8ff, 50, 240);
+
+  scene.add(new THREE.AmbientLight(0xffffff, 0.7));
+
+  const sun = new THREE.DirectionalLight(0xfff2d9, 1.3);
+  sun.position.set(40, 60, -20);
+  if(SHADOWS_ON){
+    sun.castShadow = true;
+    sun.shadow.mapSize.set(512,512);
+    sun.shadow.camera.left = -20;
+    sun.shadow.camera.right = 20;
+    sun.shadow.camera.top = 20;
+    sun.shadow.camera.bottom = -20;
+  }
+  scene.add(sun);
+  scene.add(new THREE.HemisphereLight(0x99ccff, 0x4a7c3f, 0.7));
+
+  buildTerrain();
+  buildDistantHills();
+
+  for(let i=0;i<SEG_COUNT;i++) createRoadSegment(-i*SEG_LENGTH);
+
+  car = createCar(0xff1744, true);
+  car.position.set(lanes[1], 0, 5.5);
+  scene.add(car);
+
+  setupControls();
+  setupSpeedLinesCanvas();
+
+  window.addEventListener('resize', onResize);
+  window.addEventListener('orientationchange', ()=> setTimeout(onResize, 250));
+
+  animate();
+}
+
+function buildSky(){
+  const skyGeo = new THREE.SphereGeometry(600, 24, 12);
+  const skyMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    uniforms: {
+      topColor: {value: new THREE.Color(0x3a7bd5)},
+      bottomColor: {value: new THREE.Color(0xdcf0ff)},
+      offset: {value: 10}, exponent: {value: 0.6}
+    },
+    vertexShader: `varying vec3 vWorldPosition;
+      void main(){ vec4 wp = modelMatrix * vec4(position,1.0); vWorldPosition = wp.xyz; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    fragmentShader: `uniform vec3 topColor; uniform vec3 bottomColor; uniform float offset; uniform float exponent; varying vec3 vWorldPosition;
+      void main(){ float h = normalize(vWorldPosition + vec3(0.0, offset, 0.0)).y; gl_FragColor = vec4(mix(bottomColor, topColor, max(pow(max(h,0.0), exponent),0.0)), 1.0); }`
+  });
+  scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+  const sunMesh = new THREE.Mesh(new THREE.SphereGeometry(14, 12, 12), new THREE.MeshBasicMaterial({color:0xfff6d6}));
+  sunMesh.position.set(120, 90, -250);
+  scene.add(sunMesh);
+
+  const cloudMat = new THREE.MeshBasicMaterial({color:0xffffff, transparent:true, opacity:0.85});
+  const cloudCount = isLowEnd ? 7 : 14;
+  for(let i=0;i<cloudCount;i++){
+    const cloudGroup = new THREE.Group();
+    for(let j=0;j<3;j++){
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(4+Math.random()*3, 6, 6), cloudMat);
+      puff.position.set(j*5-7.5, Math.random()*1.5, Math.random()*2);
+      cloudGroup.add(puff);
+    }
+    cloudGroup.position.set((Math.random()-0.5)*400, 50+Math.random()*40, -150-Math.random()*200);
+    scene.add(cloudGroup);
+  }
+}
+
+function buildTerrain(){
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(400, LOOP_LENGTH*1.3),
+    new THREE.MeshStandardMaterial({color:0x4a8c3f, roughness:1})
+  );
+  ground.rotation.x = -Math.PI/2;
+  ground.position.set(0, -0.06, -LOOP_LENGTH*0.4);
+  if(SHADOWS_ON) ground.receiveShadow = true;
+  scene.add(ground);
+}
+
+function buildDistantHills(){
+  const hillMat = new THREE.MeshStandardMaterial({color:0x356b35, roughness:1});
+  const count = isLowEnd ? 14 : 24;
+  for(let i=0;i<count;i++){
+    const angle = (i/count)*Math.PI*2;
+    const r = 160+Math.random()*60, h = 20+Math.random()*30;
+    const hill = new THREE.Mesh(new THREE.ConeGeometry(30+Math.random()*20, h, 7), hillMat);
+    hill.position.set(Math.cos(angle)*r, h/2-6, Math.sin(angle)*r-100);
+    scene.add(hill);
+  }
+}
+
+function setupControls(){
+  bindTap('leftBtn', ()=> moveLane(-1));
+  bindTap('rightBtn', ()=> moveLane(1));
+  bindTap('startBtn', startGame);
+  bindHold('boostBtn', v => boosting = v);
+  bindHold('brakeBtn', v => braking = v);
+
+  let touchStartX = null;
+  const wrap = document.getElementById('gameWrap');
+  wrap.addEventListener('touchstart', (e)=>{ if(e.touches.length===1) touchStartX = e.touches[0].clientX; }, {passive:true});
+  wrap.addEventListener('touchend', (e)=>{
+    if(touchStartX===null) return;
+    const dx = e.changedTouches[0].clientX - touchStartX;
+    if(Math.abs(dx) > 50) moveLane(dx>0 ? 1 : -1);
+    touchStartX = null;
+  }, {passive:true});
+}
+
+function bindTap(id, fn){
+  const el = document.getElementById(id);
+  if(!el) return;
+  let fired = false;
+  const handler = (e)=>{
+    if(e.cancelable) e.preventDefault();
+    if(fired) return;
+    fired = true;
+    fn();
+    setTimeout(()=> fired=false, 180);
+  };
+  el.addEventListener('touchstart', handler, {passive:false});
+  el.addEventListener('pointerdown', handler);
+  el.addEventListener('click', handler);
+}
+function bindHold(id, setFn){
+  const el = document.getElementById(id);
+  if(!el) return;
+  const down=(e)=>{ if(e.cancelable) e.preventDefault(); setFn(true); };
+  const up=(e)=>{ if(e.cancelable) e.preventDefault(); setFn(false); };
+  el.addEventListener('touchstart', down, {passive:false});
+  el.addEventListener('touchend', up, {passive:false});
+  el.addEventListener('touchcancel', up, {passive:false});
+  el.addEventListener('pointerdown', down);
+  el.addEventListener('pointerup', up);
+  el.addEventListener('pointerleave', up);
+}
+
+function createRoadSegment(z){
+  const group = new THREE.Group();
+
+  const roadMesh = new THREE.Mesh(new THREE.PlaneGeometry(10, SEG_LENGTH+0.6), new THREE.MeshStandardMaterial({color:0x3a3a42, roughness:0.85, metalness:0.05}));
+  roadMesh.rotation.x = -Math.PI/2;
+  roadMesh.position.set(0,0,z);
+  if(SHADOWS_ON) roadMesh.receiveShadow = true;
+  group.add(roadMesh);
+
+  const shoulderMat = new THREE.MeshStandardMaterial({color:0x5a5a62, roughness:0.9});
+  for(let sx of [-5.6,5.6]){
+    const sh = new THREE.Mesh(new THREE.PlaneGeometry(1.2, SEG_LENGTH+0.6), shoulderMat);
+    sh.rotation.x = -Math.PI/2; sh.position.set(sx,-0.005,z);
+    group.add(sh);
+  }
+
+  const grassMat = new THREE.MeshStandardMaterial({color:0x4a8c3f, roughness:1});
+  for(let gx of [-9,9]){
+    const g = new THREE.Mesh(new THREE.PlaneGeometry(6, SEG_LENGTH+0.6), grassMat);
+    g.rotation.x = -Math.PI/2; g.position.set(gx,-0.01,z);
+    group.add(g);
+  }
+
+  const yellowMat = new THREE.MeshStandardMaterial({color:0xffd400, emissive:0xffd400, emissiveIntensity:0.3});
+  for(let yx of [-0.12,0.12]){
+    const yl = new THREE.Mesh(new THREE.PlaneGeometry(0.1, SEG_LENGTH+0.6), yellowMat);
+    yl.rotation.x = -Math.PI/2; yl.position.set(yx,0.012,z);
+    group.add(yl);
+  }
+
+  const whiteMat = new THREE.MeshStandardMaterial({color:0xffffff, emissive:0xffffff, emissiveIntensity:0.25});
+  const dashLen=2.2, gapLen=2.2;
+  const dashCount = Math.floor(SEG_LENGTH/(dashLen+gapLen));
+  for(let lx of [-1.6,1.6]){
+    for(let j=0;j<dashCount;j++){
+      const d = new THREE.Mesh(new THREE.PlaneGeometry(0.14, dashLen), whiteMat);
+      d.rotation.x = -Math.PI/2;
+      d.position.set(lx, 0.012, z - SEG_LENGTH/2 + j*(dashLen+gapLen) + dashLen/2);
+      group.add(d);
+    }
+  }
+  for(let ex of [-4.85,4.85]){
+    const el = new THREE.Mesh(new THREE.PlaneGeometry(0.15, SEG_LENGTH+0.6), whiteMat);
+    el.rotation.x = -Math.PI/2; el.position.set(ex,0.012,z);
+    group.add(el);
+  }
+
+  const railCount = Math.floor(SEG_LENGTH/4);
+  const railRedMat = new THREE.MeshStandardMaterial({color:0xff2222});
+  const railWhiteMat = new THREE.MeshStandardMaterial({color:0xffffff});
+  for(let side of [-1,1]){
+    for(let j=0;j<railCount;j++){
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.18,0.7,0.18), j%2===0?railRedMat:railWhiteMat);
+      post.position.set(side*5.4, 0.35, z-SEG_LENGTH/2+j*4+2);
+      group.add(post);
+    }
+    const railBar = new THREE.Mesh(new THREE.BoxGeometry(0.1,0.15,SEG_LENGTH+0.6), new THREE.MeshStandardMaterial({color:0xdddddd, metalness:0.6, roughness:0.3}));
+    railBar.position.set(side*5.4, 0.6, z);
+    group.add(railBar);
+  }
+
+  if(Math.random()<0.5){
+    const side = Math.random()<0.5?-1:1;
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.18,0.22,2,6), new THREE.MeshStandardMaterial({color:0x5c3a21}));
+    trunk.position.set(side*(8+Math.random()*4), 1, z+(Math.random()-0.5)*10);
+    group.add(trunk);
+    const leaves = new THREE.Mesh(new THREE.SphereGeometry(1.6,7,7), new THREE.MeshStandardMaterial({color:0x2e7d32}));
+    leaves.position.set(trunk.position.x, 2.6, trunk.position.z);
+    group.add(leaves);
+  }
+  if(Math.random()<0.3){
+    const side = Math.random()<0.5?-1:1;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06,0.06,3.5,6), new THREE.MeshStandardMaterial({color:0x333333, metalness:0.6}));
+    pole.position.set(side*6.2, 1.75, z);
+    group.add(pole);
+    const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.2,6,6), new THREE.MeshBasicMaterial({color:0xfff2b0}));
+    lamp.position.set(side*6.2, 3.5, z);
+    group.add(lamp);
+  }
+
+  group.userData.z = z;
+  scene.add(group);
+  roadSegments.push(group);
+}
+
+function createCar(color, isPlayer){
+  const group = new THREE.Group();
+
+  const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.7,0.35,3.3), new THREE.MeshStandardMaterial({color:0x0a0a0a, metalness:0.7, roughness:0.4}));
+  chassis.position.y = 0.28;
+  if(SHADOWS_ON) chassis.castShadow = true;
+  group.add(chassis);
+
+  const bodyMat = new THREE.MeshStandardMaterial({color:color, metalness:0.85, roughness:0.22, emissive:color, emissiveIntensity:0.1});
+  const body = new THREE.Mesh(new THREE.BoxGeometry(1.65,0.45,2.6), bodyMat);
+  body.position.set(0,0.58,0.1);
+  if(SHADOWS_ON) body.castShadow = true;
+  group.add(body);
+
+  const hood = new THREE.Mesh(new THREE.BoxGeometry(1.5,0.32,1.0), bodyMat);
+  hood.position.set(0,0.5,1.45);
+  group.add(hood);
+
+  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.15,0.42,1.5), new THREE.MeshStandardMaterial({color:0x101018, metalness:0.9, roughness:0.1, transparent:true, opacity:0.85}));
+  cabin.position.set(0,0.92,-0.25);
+  group.add(cabin);
+
+  const spoilerMat = new THREE.MeshStandardMaterial({color:0x111111, metalness:0.7, roughness:0.3});
+  const standL = new THREE.Mesh(new THREE.BoxGeometry(0.1,0.3,0.1), spoilerMat); standL.position.set(-0.6,0.75,-1.5); group.add(standL);
+  const standR = new THREE.Mesh(new THREE.BoxGeometry(0.1,0.3,0.1), spoilerMat); standR.position.set(0.6,0.75,-1.5); group.add(standR);
+  const wing = new THREE.Mesh(new THREE.BoxGeometry(1.5,0.08,0.4), spoilerMat);
+  wing.position.set(0,0.92,-1.5);
+  group.add(wing);
+
+  const wheelGeo = new THREE.CylinderGeometry(0.38,0.38,0.32,12);
+  const wheelMat = new THREE.MeshStandardMaterial({color:0x080808, roughness:0.6});
+  const rimGeo = new THREE.CylinderGeometry(0.18,0.18,0.34,6);
+  const rimMat = new THREE.MeshStandardMaterial({color:0xcccccc, metalness:0.95, roughness:0.15});
+  const wheelPositions = [[-0.92,0.4,1.05],[0.92,0.4,1.05],[-0.92,0.4,-1.05],[0.92,0.4,-1.05]];
+  const wheels = [];
+  for(let wp of wheelPositions){
+    const wg = new THREE.Group();
+    const wheel = new THREE.Mesh(wheelGeo, wheelMat);
+    wheel.rotation.z = Math.PI/2;
+    wg.add(wheel);
+    const rim = new THREE.Mesh(rimGeo, rimMat);
+    rim.rotation.z = Math.PI/2;
+    wg.add(rim);
+    wg.position.set(wp[0],wp[1],wp[2]);
+    group.add(wg);
+    wheels.push(wg);
+  }
+
+  const headMat = new THREE.MeshBasicMaterial({color:0xffffe0});
+  const h1 = new THREE.Mesh(new THREE.SphereGeometry(0.13,6,6), headMat); h1.position.set(-0.6,0.5,1.95); group.add(h1);
+  const h2 = new THREE.Mesh(new THREE.SphereGeometry(0.13,6,6), headMat); h2.position.set(0.6,0.5,1.95); group.add(h2);
+
+  const tailMat = new THREE.MeshBasicMaterial({color: isPlayer?0xff0033:0xff6600});
+  const t1 = new THREE.Mesh(new THREE.BoxGeometry(0.25,0.12,0.05), tailMat); t1.position.set(-0.55,0.55,-1.62); group.add(t1);
+  const t2 = new THREE.Mesh(new THREE.BoxGeometry(0.25,0.12,0.05), tailMat); t2.position.set(0.55,0.55,-1.62); group.add(t2);
+
+  if(isPlayer && !isLowEnd){
+    const hl1 = new THREE.SpotLight(0xffffe0, 1.2, 25, Math.PI/6, 0.5);
+    hl1.position.set(-0.6,0.7,2); hl1.target.position.set(-0.6,0,15);
+    group.add(hl1, hl1.target);
+    const hl2 = new THREE.SpotLight(0xffffe0, 1.2, 25, Math.PI/6, 0.5);
+    hl2.position.set(0.6,0.7,2); hl2.target.position.set(0.6,0,15);
+    group.add(hl2, hl2.target);
+  }
+
+  group.userData.wheels = wheels;
+  return group;
+}
+
+function spawnObstacle(){
+  const lane = lanes[Math.floor(Math.random()*3)];
+  const colors = [0x2299ff,0x22ee88,0xffaa00,0xaa66ff,0x00bcd4,0xffe066];
+  const color = colors[Math.floor(Math.random()*colors.length)];
+  const obs = createCar(color, false);
+  obs.position.set(lane, 0, lastObstacleZ);
+  lastObstacleZ -= (16+Math.rand
